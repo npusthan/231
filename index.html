@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TICKET GO - 演唱會搶票系統</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap');
+        body { font-family: 'Noto Sans TC', sans-serif; }
+        .fade-in { animation: fadeIn 0.5s ease-out; }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .timer-low { color: #ef4444; animation: pulse 1s infinite; }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 pb-12">
+
+    <nav class="bg-white border-b sticky top-0 z-50">
+        <div class="max-w-4xl mx-auto px-4 h-16 flex items-center justify-between">
+            <div class="text-xl font-bold bg-gradient-to-r from-indigo-600 to-purple-600 bg-clip-text text-transparent cursor-pointer" onclick="switchView('home')">
+                TICKET GO
+            </div>
+            <div class="flex gap-4">
+                <button onclick="switchView('home')" class="nav-link px-3 py-1 rounded-full text-sm font-medium transition">首頁</button>
+                <button onclick="switchView('member')" class="nav-link px-3 py-1 rounded-full text-sm font-medium transition">會員中心</button>
+            </div>
+        </div>
+    </nav>
+
+    <div id="toast" class="fixed top-20 left-1/2 -translate-x-1/2 px-6 py-3 rounded-xl shadow-lg z-[100] flex items-center gap-2 hidden transition-all duration-300">
+        <span id="toast-text"></span>
+    </div>
+
+    <main id="app-content" class="max-w-4xl mx-auto px-4 mt-8">
+        <div class="text-center py-20 text-slate-400">系統載入中...</div>
+    </main>
+
+    <footer class="mt-20 border-t pt-8 pb-12 text-center text-slate-400 text-sm">
+        <p>&copy; 2024 Ticket Go 演唱會票務系統. All rights reserved.</p>
+    </footer>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, updateDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // 全域變數
+        let currentUser = null;
+        let userData = { username: '遊客', registered: false, password: '', orders: [] };
+        let currentView = 'home';
+        let memberTab = 'login'; // 'login' or 'register'
+        let selectedConcert = null;
+        let selectedSeat = null;
+        let timerInterval = null;
+        let timeLeft = 60;
+
+        const CONCERTS = [
+            { id: 'nct1', name: 'NCT Dream [Dream show4] 演唱會', date: '2026-04-19', venue: '高雄小巨蛋', customSeats: true, limitTime: true },
+            { id: 'c1', name: '2024 周杰倫 [嘉年華] 巡迴演唱會', date: '2024-12-05', venue: '臺北大巨蛋', customSeats: false, limitTime: false },
+            { id: 'c2', name: '2024 周杰倫 [嘉年華] 巡迴演唱會', date: '2024-12-06', venue: '臺北大巨蛋', customSeats: false, limitTime: false },
+        ];
+
+        const DEFAULT_SEATS = [
+            { row: 'A', price: 6880, count: 12 },
+            { row: 'B', price: 5880, count: 12 },
+            { row: 'C', price: 4880, count: 15 },
+        ];
+
+        const NCT_SEATS = [
+            { row: '搖滾區', price: 50000, count: 20 },
+            { row: '1樓', price: 15000, count: 20 },
+            { row: 'B1', price: 10000, count: 20 },
+            { row: '2樓', price: 5000, count: 20 },
+        ];
+
+        async function init() {
+            try {
+                if (typeof __firebase_config === 'undefined') {
+                    render();
+                    return;
+                }
+                const firebaseConfig = JSON.parse(__firebase_config);
+                const app = initializeApp(firebaseConfig);
+                const auth = getAuth(app);
+                const db = getFirestore(app);
+                const appId = typeof __app_id !== 'undefined' ? __app_id : 'demo-app';
+
+                signInAnonymously(auth);
+
+                onAuthStateChanged(auth, (user) => {
+                    currentUser = user;
+                    if (user) {
+                        const userDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'profile', 'info');
+                        onSnapshot(userDocRef, (docSnap) => {
+                            if (docSnap.exists()) {
+                                userData = docSnap.data();
+                            } else {
+                                setDoc(userDocRef, userData);
+                            }
+                            render();
+                        });
+                    }
+                });
+            } catch (error) {
+                render();
+            }
+        }
+
+        // 倒數計時邏輯
+        function startTimer() {
+            clearInterval(timerInterval);
+            timeLeft = 60;
+            timerInterval = setInterval(() => {
+                timeLeft--;
+                const timerEl = document.getElementById('timer-display');
+                if (timerEl) {
+                    timerEl.innerText = `剩餘時間: ${timeLeft}s`;
+                    if (timeLeft <= 10) timerEl.classList.add('timer-low');
+                }
+                if (timeLeft <= 0) {
+                    clearInterval(timerInterval);
+                    showMessage('訂票超時，請重新選擇', 'error');
+                    switchView('booking');
+                }
+            }, 1000);
+        }
+
+        window.switchView = (view) => { 
+            currentView = view; 
+            if (view !== 'seats') clearInterval(timerInterval);
+            render(); 
+        };
+
+        window.switchMemberTab = (tab) => {
+            memberTab = tab;
+            render();
+        };
+
+        window.handleBookingClick = () => {
+            if (userData && userData.registered) { switchView('booking'); } 
+            else { showMessage('請先至會員中心登入', 'error'); switchView('member'); }
+        };
+
+        window.handleLogin = (e) => {
+            e.preventDefault();
+            const user = e.target.username.value;
+            const pass = e.target.password.value;
+            if (userData.registered && userData.username === user && userData.password === pass) {
+                showMessage('登入成功');
+                switchView('home');
+            } else {
+                showMessage('帳號或密碼錯誤', 'error');
+            }
+        };
+
+        window.register = (e) => {
+            e.preventDefault();
+            userData.username = e.target.username.value;
+            userData.password = e.target.password.value;
+            userData.registered = true;
+            showMessage('註冊成功，請登入');
+            memberTab = 'login';
+            render();
+        };
+
+        window.selectConcert = (id) => { 
+            selectedConcert = CONCERTS.find(c => c.id === id); 
+            selectedSeat = null; 
+            switchView('seats');
+            if (selectedConcert.limitTime) startTimer();
+        };
+
+        window.selectSeat = (row, num, price) => { selectedSeat = { row, num, price }; render(); };
+
+        window.confirmBooking = (e) => {
+            e.preventDefault();
+            const idCard = e.target.idCard.value;
+            const creditCard = e.target.creditCard.value;
+            
+            if (!idCard || !creditCard) {
+                showMessage('請完整填寫身分證與信用卡資訊', 'error');
+                return;
+            }
+
+            const newOrder = { 
+                concert: selectedConcert.name, 
+                date: selectedConcert.date, 
+                seat: `${selectedSeat.row}${selectedSeat.num}`, 
+                price: selectedSeat.price,
+                idCard: idCard.substring(0,3) + "****" + idCard.substring(7)
+            };
+            userData.orders.push(newOrder);
+            clearInterval(timerInterval);
+            switchView('success');
+        };
+
+        function showMessage(text, type = 'success') {
+            const toast = document.getElementById('toast');
+            document.getElementById('toast-text').innerText = text;
+            toast.className = `fixed top-20 left-1/2 -translate-x-1/2 px-6 py-3 rounded-xl shadow-lg z-[100] flex items-center gap-2 ${type === 'error' ? 'bg-red-500 text-white' : 'bg-green-500 text-white'}`;
+            toast.classList.remove('hidden');
+            setTimeout(() => toast.classList.add('hidden'), 3000);
+        }
+
+        function render() {
+            const container = document.getElementById('app-content');
+            
+            if (currentView === 'home') {
+                container.innerHTML = `<div class="space-y-8 fade-in">
+                    <div class="bg-gradient-to-br from-indigo-600 to-purple-700 rounded-3xl p-8 text-white shadow-xl">
+                        <h1 class="text-3xl font-bold mb-2">熱門演唱會搶票中</h1>
+                        <p class="mb-4 opacity-90">NCT Dream [Dream show4] 限時搶購中！</p>
+                        <button onclick="handleBookingClick()" class="bg-white text-indigo-600 px-6 py-3 rounded-xl font-bold">立即訂票</button>
+                    </div>
+                    <section><h2 class="text-xl font-bold mb-4">近期場次</h2><div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        ${CONCERTS.map(c => `<div onclick="handleBookingClick()" class="bg-white p-5 rounded-2xl border cursor-pointer hover:border-indigo-400">
+                            <div class="text-xs font-bold text-indigo-600">${c.date}</div>
+                            <h3 class="font-bold">${c.name}</h3>
+                            <p class="text-xs text-slate-400 mt-1">${c.venue}</p>
+                        </div>`).join('')}
+                    </div></section></div>`;
+            } else if (currentView === 'member') {
+                if (!userData.registered || (userData.registered && memberTab === 'login')) {
+                    container.innerHTML = `
+                        <div class="max-w-md mx-auto bg-white p-8 rounded-3xl shadow-sm border fade-in">
+                            <div class="flex gap-2 mb-8 p-1 bg-slate-100 rounded-xl">
+                                <button onclick="switchMemberTab('login')" class="flex-1 py-2 rounded-lg font-bold transition ${memberTab==='login' ? 'bg-white shadow text-indigo-600' : 'text-slate-400'}">登入</button>
+                                <button onclick="switchMemberTab('register')" class="flex-1 py-2 rounded-lg font-bold transition ${memberTab==='register' ? 'bg-white shadow text-indigo-600' : 'text-slate-400'}">註冊</button>
+                            </div>
+                            ${memberTab === 'register' ? `
+                                <h2 class="text-xl font-bold mb-6">加入會員</h2>
+                                <form onsubmit="register(event)" class="space-y-4">
+                                    <input name="username" required class="w-full px-4 py-3 rounded-xl border focus:ring-2 ring-indigo-500 outline-none" placeholder="設定帳號" />
+                                    <input name="password" type="password" required class="w-full px-4 py-3 rounded-xl border focus:ring-2 ring-indigo-500 outline-none" placeholder="設定密碼" />
+                                    <button class="w-full bg-indigo-600 text-white py-3 rounded-xl font-bold">立即註冊</button>
+                                </form>
+                            ` : `
+                                <h2 class="text-xl font-bold mb-6">會員登入</h2>
+                                <form onsubmit="handleLogin(event)" class="space-y-4">
+                                    <input name="username" required class="w-full px-4 py-3 rounded-xl border focus:ring-2 ring-indigo-500 outline-none" placeholder="帳號" />
+                                    <input name="password" type="password" required class="w-full px-4 py-3 rounded-xl border focus:ring-2 ring-indigo-500 outline-none" placeholder="密碼" />
+                                    <button class="w-full bg-slate-900 text-white py-3 rounded-xl font-bold">進入系統</button>
+                                </form>
+                                ${!userData.registered ? '<p class="text-center text-xs text-slate-400 mt-4">還沒有帳號？請先點擊上方註冊</p>' : ''}
+                            `}
+                        </div>`;
+                } else {
+                    container.innerHTML = `<div class="max-w-md mx-auto space-y-6 fade-in">
+                        <div class="bg-white p-8 rounded-3xl border text-center flex items-center justify-between">
+                            <h3 class="text-xl font-bold">Hi, ${userData.username}</h3>
+                            <button onclick="userData.registered=false; render();" class="text-xs text-red-500">登出</button>
+                        </div>
+                        <div class="bg-white p-8 rounded-3xl border"><h4 class="font-bold mb-4">我的訂單紀錄</h4>
+                            ${userData.orders.length > 0 ? userData.orders.map(o => `<div class="p-3 border rounded-xl mb-2 text-sm bg-slate-50"><b>${o.concert}</b><br>${o.date} | 座位: ${o.seat} | $${o.price.toLocaleString()}</div>`).join('') : '<p class="text-slate-400 italic">尚無訂單</p>'}
+                        </div></div>`;
+                }
+            } else if (currentView === 'booking') {
+                container.innerHTML = `<div class="fade-in"><h2 class="text-2xl font-bold mb-6">選擇場次</h2><div class="grid gap-4">
+                    ${CONCERTS.map(c => `<div onclick="selectConcert('${c.id}')" class="bg-white p-6 rounded-2xl border-2 hover:border-indigo-600 cursor-pointer flex justify-between items-center group transition">
+                        <div>
+                            <h3 class="font-bold text-lg group-hover:text-indigo-600">${c.name}</h3>
+                            <p class="text-slate-500">${c.date} · ${c.venue}</p>
+                            ${c.limitTime ? '<span class="text-[10px] bg-red-100 text-red-600 px-2 py-0.5 rounded-full font-bold">限時 60s 搶購</span>' : ''}
+                        </div>
+                        <div class="text-indigo-600 font-bold">選擇座位 →</div>
+                    </div>`).join('')}</div></div>`;
+            } else if (currentView === 'seats') {
+                const seatsToRender = selectedConcert.customSeats ? NCT_SEATS : DEFAULT_SEATS;
+                container.innerHTML = `
+                <div class="fade-in max-w-2xl mx-auto bg-white rounded-3xl p-8 border shadow-sm relative">
+                    ${selectedConcert.limitTime ? `<div id="timer-display" class="absolute top-8 right-8 font-mono font-bold text-lg text-indigo-600">剩餘時間: 60s</div>` : ''}
+                    <div class="text-center mb-8"><h3 class="text-xl font-bold">${selectedConcert.name}</h3><div class="w-full bg-slate-200 h-8 mt-4 rounded-t-full flex items-center justify-center text-xs">舞台 STAGE</div></div>
+                    <div class="space-y-4 mb-8 overflow-x-auto">${seatsToRender.map(row => `<div class="flex items-center gap-3 min-w-max">
+                        <div class="w-16 font-bold text-xs text-slate-400">${row.row}</div><div class="flex gap-1">
+                        ${Array.from({length: row.count}).map((_, i) => `<button onclick="selectSeat('${row.row}', ${i+1}, ${row.price})" class="w-6 h-6 rounded text-[8px] transition ${selectedSeat?.row===row.row && selectedSeat?.num===(i+1) ? 'bg-indigo-600 text-white scale-110 shadow-lg' : 'bg-slate-100 hover:bg-indigo-200'}">${i+1}</button>`).join('')}
+                        </div><div class="ml-4 text-xs font-bold w-16">$${row.price.toLocaleString()}</div></div>`).join('')}</div>
+                    
+                    ${selectedSeat ? `
+                        <div class="bg-slate-50 p-6 rounded-2xl border-2 border-indigo-100">
+                            <h4 class="font-bold mb-4 text-indigo-600">確認訂購資訊</h4>
+                            <p class="text-sm mb-4">座位：${selectedSeat.row}區 ${selectedSeat.num}號 / 票價：$${selectedSeat.price.toLocaleString()}</p>
+                            <form onsubmit="confirmBooking(event)" class="space-y-4">
+                                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <input name="idCard" required class="px-4 py-2 border rounded-lg text-sm" placeholder="身分證字號" pattern="[A-Z]{1}[1-2]{1}[0-9]{8}" title="請輸入正確身分證格式" />
+                                    <input name="creditCard" required class="px-4 py-2 border rounded-lg text-sm" placeholder="信用卡號 (16位)" pattern="[0-9]{16}" />
+                                </div>
+                                <button class="w-full bg-indigo-600 text-white py-3 rounded-xl font-bold shadow-lg hover:bg-indigo-700 transition">完成訂購</button>
+                            </form>
+                        </div>
+                    ` : '<div class="text-center py-8 text-slate-400 border-2 border-dashed rounded-2xl">請選擇座位以繼續</div>'}
+                </div>`;
+            } else if (currentView === 'success') {
+                container.innerHTML = `<div class="text-center py-20 fade-in"><div class="w-20 h-20 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto text-4xl mb-4">✓</div><h2 class="text-3xl font-bold">訂票成功！</h2><p class="text-slate-500 mt-2">請於 15 分鐘內完成結帳以保留座位</p><button onclick="switchView('member')" class="mt-8 bg-black text-white px-8 py-3 rounded-xl font-bold">查看我的訂單</button></div>`;
+            }
+            lucide.createIcons();
+        }
+
+        window.onload = init;
+    </script>
+</body>
+</html>
